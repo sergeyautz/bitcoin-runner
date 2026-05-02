@@ -8,525 +8,1065 @@
 <style>
   * { margin:0; padding:0; box-sizing:border-box; touch-action:none; }
   body {
-    background:#060610;
-    font-family:'Courier New',monospace;
+    background:#000;
     display:flex; flex-direction:column;
     align-items:center; justify-content:center;
-    height:100vh; overflow:hidden; color:#e0e0ff;
+    height:100vh; overflow:hidden;
+    image-rendering: pixelated;
   }
-  #gw { display:flex; flex-direction:column; align-items:center; width:100%; max-width:500px; padding:0 10px; }
-  #hud { display:flex; justify-content:space-between; align-items:center; width:100%; padding:0 2px 8px; font-size:13px; letter-spacing:1px; }
-  #sd { color:#f7931a; font-weight:bold; }
-  #bd { color:#a0ffa0; font-size:11px; min-width:80px; text-align:center; }
-  #hd { color:#5a5a9f; }
-  canvas { display:block; border:2px solid #1a1a40; width:100%; max-width:500px; background:#060610; border-radius:6px; }
-  #msg { margin-top:14px; font-size:12px; letter-spacing:3px; color:#5a5a9f; text-transform:uppercase; text-align:center; animation:blink 1.2s infinite; }
-  #msg.lit { color:#f7931a; }
-  #hint { margin-top:5px; font-size:10px; color:#2a2a4a; text-align:center; letter-spacing:1px; }
-  @keyframes blink { 0%,100%{opacity:1} 50%{opacity:0.15} }
-  #bars { display:flex; gap:8px; width:100%; margin-top:8px; align-items:center; }
-  #sl { font-size:10px; letter-spacing:2px; color:#2a2a5a; min-width:28px; }
-  #sb { flex:1; height:3px; background:#111128; border-radius:2px; overflow:hidden; }
-  #sf { height:100%; width:0%; background:linear-gradient(90deg,#f7931a,#ffe080); transition:width 0.3s; }
+  #wrap { display:flex; flex-direction:column; align-items:center; width:100%; max-width:512px; padding:0 8px; }
+  canvas {
+    display:block;
+    width:100%; max-width:512px;
+    image-rendering:pixelated;
+    image-rendering:crisp-edges;
+  }
+  #spdbar-wrap {
+    width:100%; display:flex; align-items:center; gap:5px; padding-top:4px;
+  }
+  #spdbar-label {
+    font-family:'Courier New',monospace; font-size:9px; letter-spacing:2px;
+    color:#444466; text-transform:uppercase; min-width:24px;
+  }
+  #spdbar-bg {
+    flex:1; height:4px; background:#111128; border-radius:0;
+    overflow:hidden; image-rendering:pixelated;
+  }
+  #spdbar-fill {
+    height:100%; width:0%; background:#f7931a;
+    transition:width 0.15s steps(20);
+  }
+  #spdbar-val {
+    font-family:'Courier New',monospace; font-size:9px; color:#444466;
+    min-width:22px; text-align:right;
+  }
+  #footer {
+    margin-top:6px;
+    font-family:'Courier New',monospace; font-size:12px;
+    color:#cccccc; letter-spacing:1px; text-align:center;
+    user-select:none;
+  }
 </style>
 </head>
 <body>
-<div id="gw">
-  <div id="hud">
-    <span id="sd">₿ 0</span>
-    <span id="bd"></span>
-    <span id="hd">BEST: 0</span>
+<div id="wrap">
+  <canvas id="c"></canvas>
+  <div id="spdbar-wrap">
+    <span id="spdbar-label">SPD</span>
+    <div id="spdbar-bg"><div id="spdbar-fill"></div></div>
+    <span id="spdbar-val">1.8</span>
   </div>
-  <canvas id="c" width="500" height="170"></canvas>
-  <div id="msg">TAP TO START</div>
-  <div id="hint">избегай фиат · врезайся в крипту за бонусы</div>
-  <div id="bars"><span id="sl">SPD</span><div id="sb"><div id="sf"></div></div></div>
+  <div id="footer">Made with ❤️ by CIS BitMEX team</div>
 </div>
 <script>
 const tg = window.Telegram?.WebApp;
-if (tg) { tg.ready(); tg.expand(); }
+if(tg){ tg.ready(); tg.expand(); }
 
+// ═══════════════════════════════════════════════════════
+//  CANVAS SETUP  — internal 256×144 (16:9 NES-ish)
+// ═══════════════════════════════════════════════════════
 const canvas = document.getElementById('c');
-const ctx = canvas.getContext('2d');
-const W=500, H=170, GROUND=H-30;
-const scoreEl=document.getElementById('sd'), bonusEl=document.getElementById('bd'),
-      hiEl=document.getElementById('hd'), msgEl=document.getElementById('msg'),
-      hintEl=document.getElementById('hint'), spdFill=document.getElementById('sf');
+const ctx    = canvas.getContext('2d');
+const W=256, H=144;
+canvas.width=W; canvas.height=H;
+ctx.imageSmoothingEnabled=false;
 
-let state='idle', score=0, hiScore=0, bonusTotal=0, frame=0, speed=4;
-
-// ── Coin drawing primitives ─────────────────────────────────────
-
-function brighten(hex,a){
-  let r=parseInt(hex.slice(1,3),16),g=parseInt(hex.slice(3,5),16),b=parseInt(hex.slice(5,7),16);
-  return '#'+[Math.min(255,r+a),Math.min(255,g+a),Math.min(255,b+a)].map(v=>v.toString(16).padStart(2,'0')).join('');
-}
-function darken(hex,a){return brighten(hex,-a);}
-function hexA(hex,alpha){
-  let r=parseInt(hex.slice(1,3),16),g=parseInt(hex.slice(3,5),16),b=parseInt(hex.slice(5,7),16);
-  return `rgba(${r},${g},${b},${alpha})`;
+// ── External speed bar ──
+const spdFill = document.getElementById('spdbar-fill');
+const spdVal  = document.getElementById('spdbar-val');
+function updateSpdBar(){
+  const pct = Math.min(100, Math.round(((speed-1.8)/4)*100));
+  spdFill.style.width = pct+'%';
+  spdVal.textContent  = Math.floor(speed*10)/10;
 }
 
-// Draw a shiny coin base
-function coinBase(cx,cy,r,bg,rim,glow,glowStrength){
-  ctx.save();
-  if(glow){
-    ctx.shadowColor=glow;
-    ctx.shadowBlur=glowStrength||14;
+// (BitMEX logo canvas removed)
+
+// ═══════════════════════════════════════════════════════
+//  NES-ISH PALETTE
+// ═══════════════════════════════════════════════════════
+const P = {
+  black:   '#000000',
+  bg:      '#0a0a1e',
+  bgDark:  '#06060f',
+  ground:  '#1a1a3a',
+  groundT: '#2a2a5a',
+  white:   '#f8f8f8',
+  gray:    '#888888',
+  darkGray:'#444444',
+  orange:  '#f7931a',
+  orangeD: '#c86000',
+  orangeL: '#ffcc44',
+  yellow:  '#f8e800',
+  red:     '#e82010',
+  redD:    '#880000',
+  blue:    '#1848f8',
+  blueD:   '#001888',
+  blueL:   '#60a8ff',
+  green:   '#00c840',
+  greenD:  '#006820',
+  purple:  '#8800c8',
+  purpleL: '#cc88ff',
+  cyan:    '#00e8e8',
+  pink:    '#f800a0',
+  teal:    '#008888',
+  moon:    '#c8c8e8',
+  moonD:   '#888898',
+};
+
+// ═══════════════════════════════════════════════════════
+//  8-BIT PIXEL FONT  (5×7, uppercase + digits + symbols)
+// ═══════════════════════════════════════════════════════
+const FONT = {
+  'A':['01110','10001','10001','11111','10001','10001','10001'],
+  'B':['11110','10001','10001','11110','10001','10001','11110'],
+  'C':['01111','10000','10000','10000','10000','10000','01111'],
+  'D':['11110','10001','10001','10001','10001','10001','11110'],
+  'E':['11111','10000','10000','11110','10000','10000','11111'],
+  'F':['11111','10000','10000','11110','10000','10000','10000'],
+  'G':['01111','10000','10000','10111','10001','10001','01111'],
+  'H':['10001','10001','10001','11111','10001','10001','10001'],
+  'I':['11111','00100','00100','00100','00100','00100','11111'],
+  'J':['00111','00010','00010','00010','00010','10010','01100'],
+  'K':['10001','10010','10100','11000','10100','10010','10001'],
+  'L':['10000','10000','10000','10000','10000','10000','11111'],
+  'M':['10001','11011','10101','10101','10001','10001','10001'],
+  'N':['10001','11001','10101','10011','10001','10001','10001'],
+  'O':['01110','10001','10001','10001','10001','10001','01110'],
+  'P':['11110','10001','10001','11110','10000','10000','10000'],
+  'Q':['01110','10001','10001','10001','10101','10010','01101'],
+  'R':['11110','10001','10001','11110','10100','10010','10001'],
+  'S':['01111','10000','10000','01110','00001','00001','11110'],
+  'T':['11111','00100','00100','00100','00100','00100','00100'],
+  'U':['10001','10001','10001','10001','10001','10001','01110'],
+  'V':['10001','10001','10001','10001','01010','01010','00100'],
+  'W':['10001','10001','10001','10101','10101','11011','10001'],
+  'X':['10001','10001','01010','00100','01010','10001','10001'],
+  'Y':['10001','10001','01010','00100','00100','00100','00100'],
+  'Z':['11111','00001','00010','00100','01000','10000','11111'],
+  '0':['01110','10001','10011','10101','11001','10001','01110'],
+  '1':['00100','01100','00100','00100','00100','00100','01110'],
+  '2':['01110','10001','00001','00110','01000','10000','11111'],
+  '3':['11111','00001','00010','00110','00001','10001','01110'],
+  '4':['00010','00110','01010','10010','11111','00010','00010'],
+  '5':['11111','10000','10000','11110','00001','00001','11110'],
+  '6':['01110','10000','10000','11110','10001','10001','01110'],
+  '7':['11111','00001','00010','00100','01000','01000','01000'],
+  '8':['01110','10001','10001','01110','10001','10001','01110'],
+  '9':['01110','10001','10001','01111','00001','00001','01110'],
+  ':':['00000','00100','00000','00000','00100','00000','00000'],
+  '+':['00000','00100','00100','11111','00100','00100','00000'],
+  '-':['00000','00000','00000','11111','00000','00000','00000'],
+  '!':['00100','00100','00100','00100','00100','00000','00100'],
+  ' ':['00000','00000','00000','00000','00000','00000','00000'],
+  '₿':['00100','01110','10101','11100','10101','01110','00100'],
+  'Ξ':['11111','00000','01110','00000','01110','00000','11111'],
+  '/':['00001','00010','00100','00100','01000','10000','10000'],
+  '.':['00000','00000','00000','00000','00000','00000','00100'],
+  '>':['10000','01000','00100','00010','00100','01000','10000'],
+};
+
+function pxText(text, x, y, scale, color, spacing=1){
+  ctx.fillStyle = color;
+  let cx = x;
+  for(const ch of text.toUpperCase()){
+    const glyph = FONT[ch] || FONT[' '];
+    for(let gy=0;gy<7;gy++){
+      const row = glyph[gy];
+      for(let gx=0;gx<5;gx++){
+        if(row[gx]==='1'){
+          ctx.fillRect(Math.round(cx+gx*scale), Math.round(y+gy*scale), scale, scale);
+        }
+      }
+    }
+    cx += (5+spacing)*scale;
   }
-  // Outer disc
-  ctx.beginPath(); ctx.arc(cx,cy,r,0,Math.PI*2);
-  ctx.fillStyle=bg; ctx.fill();
-  // Highlight arc top-left
-  const grad=ctx.createRadialGradient(cx-r*0.25,cy-r*0.28,r*0.05,cx,cy,r);
-  grad.addColorStop(0,hexA('#ffffff',0.35));
-  grad.addColorStop(0.5,hexA('#ffffff',0.05));
-  grad.addColorStop(1,hexA('#000000',0.25));
-  ctx.beginPath(); ctx.arc(cx,cy,r,0,Math.PI*2);
-  ctx.fillStyle=grad; ctx.fill();
-  // Rim
-  ctx.beginPath(); ctx.arc(cx,cy,r,0,Math.PI*2);
-  ctx.strokeStyle=rim; ctx.lineWidth=2.2; ctx.stroke();
-  ctx.shadowBlur=0;
-  ctx.restore();
+  return cx - x;
+}
+function pxTextW(text, scale, spacing=1){ return text.length*(5+spacing)*scale - spacing*scale; }
+
+// ═══════════════════════════════════════════════════════
+//  8-BIT SOUND  via Web Audio
+// ═══════════════════════════════════════════════════════
+let audioCtx;
+function getAudio(){
+  if(!audioCtx) audioCtx = new (window.AudioContext||window.webkitAudioContext)();
+  return audioCtx;
+}
+function beep(freq, dur, type='square', vol=0.15, startFreq=null){
+  try{
+    const ac=getAudio();
+    const osc=ac.createOscillator();
+    const gain=ac.createGain();
+    osc.connect(gain); gain.connect(ac.destination);
+    osc.type=type;
+    if(startFreq){
+      osc.frequency.setValueAtTime(startFreq, ac.currentTime);
+      osc.frequency.linearRampToValueAtTime(freq, ac.currentTime+dur);
+    } else {
+      osc.frequency.setValueAtTime(freq, ac.currentTime);
+    }
+    gain.gain.setValueAtTime(vol, ac.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, ac.currentTime+dur);
+    osc.start(ac.currentTime);
+    osc.stop(ac.currentTime+dur);
+  }catch(e){}
+}
+function sfxJump(){ beep(220,0.06,'square',0.12,440); beep(440,0.1,'square',0.08); }
+function sfxCoin(){ beep(880,0.05,'square',0.1); beep(1320,0.08,'square',0.1); }
+function sfxDie(){
+  beep(440,0.08,'square',0.15);
+  setTimeout(()=>beep(330,0.08,'square',0.15),80);
+  setTimeout(()=>beep(220,0.15,'square',0.15),160);
+  setTimeout(()=>beep(110,0.3,'square',0.12),280);
+}
+function sfxBonus(){ beep(660,0.05,'square',0.1); beep(880,0.05,'square',0.1); beep(1100,0.1,'square',0.1); }
+
+// ═══════════════════════════════════════════════════════
+//  GAME CONSTANTS
+// ═══════════════════════════════════════════════════════
+const GROUND_Y = H - 20;
+const PR = 7; // player radius in pixels
+
+// ═══════════════════════════════════════════════════════
+//  PIXEL SPRITE HELPERS
+// ═══════════════════════════════════════════════════════
+// Draw a pixel sprite: 2d array of color chars, palette map, ox/oy = top-left, ps = pixel size
+function sprite(grid, pal, ox, oy, ps=1){
+  for(let gy=0;gy<grid.length;gy++){
+    const row=grid[gy];
+    for(let gx=0;gx<row.length;gx++){
+      const c=row[gx];
+      if(c==='.'||c===' ') continue;
+      ctx.fillStyle=pal[c]||'#ff00ff';
+      ctx.fillRect(Math.round(ox+gx*ps), Math.round(oy+gy*ps), ps, ps);
+    }
+  }
 }
 
-// ── FIAT coin drawers ───────────────────────────────────────────
-
-function drawUSD(cx,cy,r){
-  coinBase(cx,cy,r,'#1a5c1a','#0d3d0d',null,0);
-  // White "$" with serifs via canvas text
-  ctx.save();
-  ctx.fillStyle='#e8ffe8';
-  ctx.font=`bold ${Math.round(r*1.3)}px Georgia`;
-  ctx.textAlign='center'; ctx.textBaseline='middle';
-  ctx.fillText('$',cx,cy+1);
-  // Vertical bar through $
-  ctx.restore();
-}
-
-function drawEUR(cx,cy,r){
-  coinBase(cx,cy,r,'#0a2a8a','#061a5a',null,0);
-  ctx.save();
-  ctx.fillStyle='#d4d4ff';
-  ctx.font=`bold ${Math.round(r*1.25)}px Georgia`;
-  ctx.textAlign='center'; ctx.textBaseline='middle';
-  ctx.fillText('€',cx+1,cy+1);
-  ctx.restore();
-}
-
-function drawJPY(cx,cy,r){
-  coinBase(cx,cy,r,'#7a1a1a','#4a0a0a',null,0);
-  ctx.save();
-  ctx.fillStyle='#ffd4d4';
-  ctx.font=`bold ${Math.round(r*1.2)}px Georgia`;
-  ctx.textAlign='center'; ctx.textBaseline='middle';
-  ctx.fillText('¥',cx,cy+1);
-  ctx.restore();
-}
-
-function drawGBP(cx,cy,r){
-  coinBase(cx,cy,r,'#5a1a6a','#380a44',null,0);
-  ctx.save();
-  ctx.fillStyle='#f0d0ff';
-  ctx.font=`bold ${Math.round(r*1.2)}px Georgia`;
-  ctx.textAlign='center'; ctx.textBaseline='middle';
-  ctx.fillText('£',cx,cy+1);
-  ctx.restore();
-}
-
-const FIATS = [
-  { label:'USD', draw:drawUSD },
-  { label:'EUR', draw:drawEUR },
-  { label:'JPY', draw:drawJPY },
-  { label:'GBP', draw:drawGBP },
+// ── Bitcoin coin sprite 13×13 — узнаваемый логотип ₿ ──
+// Оранжевая монета, белая буква B с двумя горизонтальными засечками справа
+const BTC_PAL = {
+  'O':'#f7931a','o':'#c86000','L':'#7a3a00','H':'#ffcc44',
+  'W':'#ffffff','w':'#ffe8c0','b':'#c86000','.':"."
+};
+const BTC_SPR = [
+  '.....LLLLL.....',
+  '....LHOOOHL....',
+  '...LHOOOOOhL...',
+  '..LOOOWWbOOOL..',
+  '.LOOOWWWWbOOOL.',
+  'LOOObWWOWWbOOOL',
+  'LOOObWWWWbOOOOL',
+  'LOOObWWOWWbOOOL',
+  '.LOOOWWWWbOOOL.',
+  '..LOOOWWbOOOL..',
+  '...LHOOOOOhL...',
+  '....LHOOOHL....',
+  '.....LLLLL.....',
+];
+const BTC_DEAD_PAL={'O':'#880000','o':'#440000','L':'#220000','H':'#cc0000','W':'#ff4444','w':'#882222','b':'#ff0000'};
+const BTC_DEAD_SPR=[
+  '.....LLLLL.....',
+  '....LHOOOHL....',
+  '...LHOOOOOhL...',
+  '..LOOOWObWOOL..',
+  '.LOOObWOOWbOOL.',
+  'LOOOOWbOObWOOOL',
+  'LOOOOOWbWOOOOOL',
+  'LOOOOWbOObWOOOL',
+  '.LOOObWOOWbOOL.',
+  '..LOOOWObWOOL..',
+  '...LHOOOOOhL...',
+  '....LHOOOHL....',
+  '.....LLLLL.....',
 ];
 
-// ── CRYPTO coin drawers ─────────────────────────────────────────
-
-function drawETH(cx,cy,r,g){
-  coinBase(cx,cy,r,'#3535a0',darken('#6060ff',20),'#a0a0ff',g);
-  ctx.save();
-  // Ethereum diamond shape
-  const s=r*0.52;
-  ctx.fillStyle='#c0c0ff';
-  ctx.beginPath();
-  ctx.moveTo(cx,cy-s*1.1);
-  ctx.lineTo(cx+s*0.65,cy-s*0.1);
-  ctx.lineTo(cx,cy+s*0.5);
-  ctx.lineTo(cx-s*0.65,cy-s*0.1);
-  ctx.closePath(); ctx.fill();
-  ctx.fillStyle='#e8e8ff';
-  ctx.beginPath();
-  ctx.moveTo(cx,cy+s*0.5);
-  ctx.lineTo(cx+s*0.65,cy+s*0.12);
-  ctx.lineTo(cx,cy+s*1.15);
-  ctx.lineTo(cx-s*0.65,cy+s*0.12);
-  ctx.closePath(); ctx.fill();
-  ctx.restore();
-}
-
-function drawSOL(cx,cy,r,g){
-  coinBase(cx,cy,r,'#6a28b8',darken('#9945ff',30),'#cc88ff',g);
-  ctx.save();
-  // Solana: 3 diagonal bars
-  const bw=r*1.05, bh=r*0.22, gap=r*0.3;
-  ctx.fillStyle='#e8b8ff';
-  for(let i=-1;i<=1;i++){
-    const y=cy+i*gap;
-    ctx.save();
-    ctx.translate(cx,y);
-    ctx.rotate(-0.28);
-    ctx.fillRect(-bw/2,-bh/2,bw,bh);
-    ctx.restore();
-  }
-  ctx.restore();
-}
-
-function drawAVAX(cx,cy,r,g){
-  coinBase(cx,cy,r,'#8b1a1a',darken('#e84142',30),'#ff8080',g);
-  ctx.save();
-  // AVAX: "A" shape
-  const s=r*0.65;
-  ctx.strokeStyle='#ffcccc'; ctx.lineWidth=r*0.2; ctx.lineCap='round'; ctx.lineJoin='round';
-  ctx.beginPath();
-  ctx.moveTo(cx-s*0.7,cy+s*0.7);
-  ctx.lineTo(cx,cy-s*0.8);
-  ctx.lineTo(cx+s*0.7,cy+s*0.7);
-  ctx.stroke();
-  ctx.beginPath();
-  ctx.moveTo(cx-s*0.35,cy+s*0.15);
-  ctx.lineTo(cx+s*0.35,cy+s*0.15);
-  ctx.stroke();
-  ctx.restore();
-}
-
-function drawXRP(cx,cy,r,g){
-  coinBase(cx,cy,r,'#0a5a7a',darken('#00aad4',30),'#55eeff',g);
-  ctx.save();
-  const s=r*0.5;
-  ctx.strokeStyle='#aaeeff'; ctx.lineWidth=r*0.18; ctx.lineCap='round';
-  // X shape
-  ctx.beginPath();
-  ctx.moveTo(cx-s,cy-s); ctx.lineTo(cx+s,cy+s); ctx.stroke();
-  ctx.beginPath();
-  ctx.moveTo(cx+s,cy-s); ctx.lineTo(cx-s,cy+s); ctx.stroke();
-  // Middle dot
-  ctx.beginPath(); ctx.arc(cx,cy,r*0.12,0,Math.PI*2);
-  ctx.fillStyle='#aaeeff'; ctx.fill();
-  ctx.restore();
-}
-
-function drawADA(cx,cy,r,g){
-  coinBase(cx,cy,r,'#0d4a2a',darken('#0d3dbf',20),'#55ffbb',g);
-  ctx.save();
-  // ADA: Cardano cross of dots
-  ctx.fillStyle='#88ffcc';
-  const positions=[
-    [0,-1],[0.87,-0.5],[0.87,0.5],[0,1],[-0.87,0.5],[-0.87,-0.5],
-    [0,-0.5],[0.43,-0.25],[0.43,0.25],[0,0.5],[-0.43,0.25],[-0.43,-0.25],[0,0]
-  ];
-  positions.forEach(([dx,dy])=>{
-    ctx.beginPath();
-    ctx.arc(cx+dx*r*0.65,cy+dy*r*0.65,r*0.1,0,Math.PI*2);
-    ctx.fill();
-  });
-  ctx.restore();
-}
-
-function drawBNB(cx,cy,r,g){
-  coinBase(cx,cy,r,'#7a4800',darken('#f3ba2f',50),'#ffd060',g);
-  ctx.save();
-  // BNB: rotated square / diamond outline with inner cross
-  const s=r*0.58;
-  ctx.strokeStyle='#ffe8a0'; ctx.lineWidth=r*0.17; ctx.lineJoin='round';
-  ctx.save(); ctx.translate(cx,cy); ctx.rotate(Math.PI/4);
-  ctx.strokeRect(-s/2,-s/2,s,s);
-  ctx.restore();
-  ctx.beginPath();
-  ctx.moveTo(cx-s*0.4,cy); ctx.lineTo(cx+s*0.4,cy);
-  ctx.moveTo(cx,cy-s*0.4); ctx.lineTo(cx,cy+s*0.4);
-  ctx.stroke();
-  ctx.restore();
-}
-
-function drawDOT(cx,cy,r,g){
-  coinBase(cx,cy,r,'#7a0a5a',darken('#e6007a',30),'#ff55cc',g);
-  ctx.save();
-  // DOT: central circle + 4 smaller orbiting
-  ctx.fillStyle='#ffaaee';
-  ctx.beginPath(); ctx.arc(cx,cy,r*0.22,0,Math.PI*2); ctx.fill();
-  const orb=r*0.6;
-  [[0,-1],[0,1],[-1,0],[1,0]].forEach(([dx,dy])=>{
-    ctx.beginPath();
-    ctx.arc(cx+dx*orb,cy+dy*orb,r*0.12,0,Math.PI*2);
-    ctx.fill();
-  });
-  ctx.restore();
-}
-
-const CRYPTOS=[
-  { label:'ETH',  bonus:10, glow:'#a0a0ff', draw:drawETH  },
-  { label:'SOL',  bonus:8,  glow:'#cc88ff', draw:drawSOL  },
-  { label:'AVAX', bonus:9,  glow:'#ff8080', draw:drawAVAX },
-  { label:'XRP',  bonus:5,  glow:'#55eeff', draw:drawXRP  },
-  { label:'ADA',  bonus:7,  glow:'#55ffbb', draw:drawADA  },
-  { label:'BNB',  bonus:6,  glow:'#ffd060', draw:drawBNB  },
-  { label:'DOT',  bonus:6,  glow:'#ff55cc', draw:drawDOT  },
+// ── USD — зелёная монета, знак доллара $ (вертикаль + два S-изгиба) ──
+const USD_PAL={'O':'#228822','o':'#115511','L':'#003300','W':'#ccffcc','w':'#88dd88'};
+const USD_SPR=[
+  '...LLLLL...',
+  '..LoooooL..',
+  '.LOOOwOOOL.',
+  'LOOOwWwooOL',
+  'LOOOWWWooOL',
+  'LOOooWwooOL',
+  'LOOoWWWooOL',
+  'LOOOwWwooOL',
+  '.LOOOwOOOL.',
+  '..LoooooL..',
+  '...LLLLL...',
 ];
 
-// ── Stars ───────────────────────────────────────────────────────
-const stars=Array.from({length:55},()=>({
-  x:Math.random()*W, y:Math.random()*(GROUND-12),
-  s:Math.random()<0.25?2:1, b:Math.random()
+// ── EUR — синяя монета, знак €  ──
+const EUR_PAL={'O':'#1133cc','o':'#0a1f88','L':'#060f44','W':'#ccddff','w':'#8899ee'};
+const EUR_SPR=[
+  '...LLLLL...',
+  '..LoooooL..',
+  '.LOOooWWOL.',
+  'LOOOoWoooOL',
+  'LOOoWWWooOL',
+  'LOOoWoooooL',
+  'LOOoWWWooOL',
+  'LOOOoWoooOL',
+  '.LOOooWWOL.',
+  '..LoooooL..',
+  '...LLLLL...',
+];
+
+// ── JPY — красная монета, знак ¥ (Y + две горизонтальные черты) ──
+const JPY_PAL={'O':'#cc2222','o':'#881111','L':'#440000','W':'#ffcccc','w':'#ee8888'};
+const JPY_SPR=[
+  '...LLLLL...',
+  '..LoooooL..',
+  '.LOOWoWOOL.',
+  'LOOoWoWooOL',
+  'LOOoWWWooOL',
+  'LOOooWoooOL',
+  'LOOwWWWwOOL',
+  'LOOooWoooOL',
+  '.LOOoWOoOL.',
+  '..LoooooL..',
+  '...LLLLL...',
+];
+
+// ── GBP — фиолетовая монета, знак £  ──
+const GBP_PAL={'O':'#7722aa','o':'#551188','L':'#2a0055','W':'#ffccff','w':'#cc88ee'};
+const GBP_SPR=[
+  '...LLLLL...',
+  '..LoooooL..',
+  '.LOOoWWOOL.',
+  'LOOoWoooOOL',
+  'LOOoWoooooL',
+  'LOOoWWWooOL',
+  'LOOoWoooooL',
+  'LOOoWWWWOOL',
+  '.LOOooooOL.',
+  '..LoooooL..',
+  '...LLLLL...',
+];
+
+// ── ETH — синяя монета, бриллиант Ethereum (два треугольника) ──
+const ETH_PAL={'O':'#3535a0','o':'#1a1a70','L':'#0a0a40','W':'#ddddff','w':'#9999dd','m':'#ffffff'};
+const ETH_SPR=[
+  '...LLLLL...',
+  '..LoooooL..',
+  '.LOOooWooOL',
+  'LOOooWWooOL',
+  'LOOoWWWWoOL',
+  'LOOWWmWWooL',
+  'LOOoWWWWoOL',
+  'LOOooWWooOL',
+  '.LOOooWooOL',
+  '..LoooooL..',
+  '...LLLLL...',
+];
+
+// ── SOL — фиолетовая монета, три диагональные полосы Solana ──
+const SOL_PAL={'O':'#6622bb','o':'#441188','L':'#220055','W':'#eeccff','w':'#bb88ee'};
+const SOL_SPR=[
+  '...LLLLL...',
+  '..LoooooL..',
+  '.LOOWWWwOL.',
+  'LOOoWWWwooL',
+  'LOOooWWwooL',
+  'LOOoWWWwooL',
+  'LOOooWWwooL',
+  'LOOoWWWwooL',
+  '.LOOWWWwOL.',
+  '..LoooooL..',
+  '...LLLLL...',
+];
+
+// ── XRP — синяя монета, крест Ripple ──
+const XRP_PAL={'O':'#006699','o':'#004466','L':'#002233','W':'#88eeff','w':'#44ccee'};
+const XRP_SPR=[
+  '...LLLLL...',
+  '..LoooooL..',
+  '.LOOWoWooL.',
+  'LOOoWoWooOL',
+  'LOOooWoooOL',
+  'LOOoooWooOL',
+  'LOOooWoooOL',
+  'LOOoWoWooOL',
+  '.LOOWoWooL.',
+  '..LoooooL..',
+  '...LLLLL...',
+];
+
+// ── BNB — жёлтая монета, ромб BNB (4 треугольника) ──
+const BNB_PAL={'O':'#886600','o':'#664400','L':'#332200','W':'#ffee44','w':'#ddbb22','m':'#ffffff'};
+const BNB_SPR=[
+  '...LLLLL...',
+  '..LoooooL..',
+  '.LOOooWooOL',
+  'LOOoWoWoWoL',
+  'LOOWoWoWooL',
+  'LOOoWoWoooL',
+  'LOOWoWoWooL',
+  'LOOoWoWoWoL',
+  '.LOOooWooOL',
+  '..LoooooL..',
+  '...LLLLL...',
+];
+
+// ── DOGE — жёлто-коричневая монета, буква D (шиба) ──
+const DOGE_PAL={'O':'#cc9922','o':'#996611','L':'#553300','W':'#ffee88','w':'#ddcc44','m':'#ffffff'};
+const DOGE_SPR=[
+  '...LLLLL...',
+  '..LoooooL..',
+  '.LOOWWWoOL.',
+  'LOOoWoWWoOL',
+  'LOOoWooWoOL',
+  'LOOoWooWoOL',
+  'LOOoWooWoOL',
+  'LOOoWoWWoOL',
+  '.LOOWWWoOL.',
+  '..LoooooL..',
+  '...LLLLL...',
+];
+
+// ── HYPE — оранжево-красная монета, буква H (HyperLiquid) ──
+const HYPE_PAL={'O':'#cc4400','o':'#882200','L':'#441100','W':'#ff9966','w':'#ff6633','m':'#ffffff'};
+const HYPE_SPR=[
+  '...LLLLL...',
+  '..LoooooL..',
+  '.LOOWoWooOL',
+  'LOOoWoWooOL',
+  'LOOoWoWooOL',
+  'LOOoWWWooOL',
+  'LOOoWoWooOL',
+  'LOOoWoWooOL',
+  '.LOOWoWooOL',
+  '..LoooooL..',
+  '...LLLLL...',
+];
+
+// ── BMEX — красно-синяя монета BitMEX, два Г-образных элемента ──
+const BMEX_PAL={'O':'#1a1a2a','o':'#111122','L':'#080810','R':'#ee2b10','B':'#1a4fff','W':'#ffffff'};
+const BMEX_SPR=[
+  '...LLLLL...',
+  '..LoooooL..',
+  '.LOORRBBoOL',
+  'LOOoRRBBooL',
+  'LOOoRoBBooL',
+  'LOOoRooBooL',
+  'LOOoRooBooL',
+  'LOOoRRBBooL',
+  '.LOORRBBoOL',
+  '..LoooooL..',
+  '...LLLLL...',
+];
+
+// ── RUB — синяя монета, знак ₽ (P с горизонтальной чертой) ──
+const RUB_PAL={'O':'#1155aa','o':'#0a3377','L':'#051a44','W':'#aaccff','w':'#6699ee'};
+const RUB_SPR=[
+  '...LLLLL...',
+  '..LoooooL..',
+  '.LOOWWWoOL.',
+  'LOOoWoWooOL',
+  'LOOoWWWooOL',
+  'LOOoWoooooL',
+  'LOOwWWwooOL',
+  'LOOoWoooooL',
+  '.LOOoWooOL.',
+  '..LoooooL..',
+  '...LLLLL...',
+];
+
+const FIAT_COINS = [
+  { label:'USD', spr:USD_SPR, pal:USD_PAL, glow:'#44ff44' },
+  { label:'EUR', spr:EUR_SPR, pal:EUR_PAL, glow:'#6688ff' },
+  { label:'JPY', spr:JPY_SPR, pal:JPY_PAL, glow:'#ff6644' },
+  { label:'GBP', spr:GBP_SPR, pal:GBP_PAL, glow:'#cc88ff' },
+  { label:'RUB', spr:RUB_SPR, pal:RUB_PAL, glow:'#4488ff' },
+];
+const CRYPTO_COINS = [
+  { label:'ETH',  bonus:10,  spr:ETH_SPR,  pal:ETH_PAL,  glow:'#aaaaff' },
+  { label:'SOL',  bonus:8,   spr:SOL_SPR,  pal:SOL_PAL,  glow:'#dd99ff' },
+  { label:'XRP',  bonus:5,   spr:XRP_SPR,  pal:XRP_PAL,  glow:'#44eeff' },
+  { label:'BNB',  bonus:6,   spr:BNB_SPR,  pal:BNB_PAL,  glow:'#ffee44' },
+  { label:'DOGE', bonus:7,   spr:DOGE_SPR, pal:DOGE_PAL, glow:'#ffdd44' },
+  { label:'HYPE', bonus:9,   spr:HYPE_SPR, pal:HYPE_PAL, glow:'#ff8844' },
+  { label:'BMEX', bonus:120, spr:BMEX_SPR, pal:BMEX_PAL, glow:'#ff4433' },
+];
+
+// ── Coin size ──
+const COIN_PS = 2;
+const COIN_W  = 11 * COIN_PS; // 22px
+const COIN_H  = 11 * COIN_PS; // 22px
+const COIN_R  = 10; // collision radius
+
+function drawCoin(spr, pal, cx, cy, ps){
+  const ox = cx - (spr[0].length * ps) / 2;
+  const oy = cy - (spr.length    * ps) / 2;
+  sprite(spr, pal, ox, oy, ps);
+}
+
+// ═══════════════════════════════════════════════════════
+//  BACKGROUND ELEMENTS
+// ═══════════════════════════════════════════════════════
+
+// Stars
+const STARS = Array.from({length:40},()=>({
+  x: Math.random()*W,
+  y: Math.random()*(GROUND_Y-20),
+  b: Math.random(),
+  s: Math.random()<0.3?2:1,
 }));
 
-// ── Player ──────────────────────────────────────────────────────
-const R=15;
-const player={x:70, cy:GROUND-R, vy:0, onGround:true, dead:false, spin:0};
+const BUILDINGS = Array.from({length:14},(_,i)=>({
+  x: i*(W/14) + Math.random()*8,
+  w: 10+Math.floor(Math.random()*18),
+  h: 12+Math.floor(Math.random()*24),
+}));
 
-function drawBitcoin(cx,cy,dead){
-  if(dead){
-    ctx.save(); ctx.globalAlpha=0.55;
-    coinBase(cx,cy,R,'#803000','#401800',null,0);
-    ctx.fillStyle='#ff8060';
-    ctx.font=`bold ${Math.round(R*1.15)}px Arial`;
-    ctx.textAlign='center'; ctx.textBaseline='middle';
-    ctx.fillText('✕',cx,cy+1);
-    ctx.restore(); return;
-  }
-  if(player.onGround){
-    ctx.save(); ctx.globalAlpha=0.18;
-    ctx.beginPath(); ctx.ellipse(cx,GROUND+4,R*0.85,4,0,0,Math.PI*2);
-    ctx.fillStyle='#000'; ctx.fill(); ctx.restore();
-  }
-  ctx.save();
-  const scX=Math.abs(Math.cos(player.spin))*0.35+0.65;
-  ctx.translate(cx,cy); ctx.scale(scX,1); ctx.translate(-cx,-cy);
-  coinBase(cx,cy,R,'#f7931a','#a04800','#ffcc55',22);
-  // ₿ symbol
-  ctx.fillStyle='#5a2a00';
-  ctx.font=`bold ${Math.round(R*1.2)}px Arial`;
-  ctx.textAlign='center'; ctx.textBaseline='middle';
-  ctx.fillText('₿',cx,cy+1);
-  ctx.restore();
+// ── 8-bit pixel moon (16×16 sprite) ──
+const MOON_SPR = [
+  '....llll....',
+  '...lMMMMl...',
+  '..lMMdMMMl..',
+  '.lMMddMMMMl.',
+  '.lMMMdMMMMl.',
+  'lMMMMMMMMMMl',
+  'lMMMMMMMMMMl',
+  'lMMMMMMMMMMl',
+  'lMMMMMMMMMMl',
+  '.lMMMMMMMMl.',
+  '.lMMMMMMMMl.',
+  '..lMMMMMMl..',
+  '...lMMMMl...',
+  '....llll....',
+];
+const MOON_PAL = {'M':P.moon,'l':P.moonD,'d':'#aaaacc'};
+
+// ═══════════════════════════════════════════════════════
+//  BITMEX SPLASH LOGO
+// ═══════════════════════════════════════════════════════
+// Pixel art of the two Г shapes
+// Red Г: top bar + left vertical, italic (lean right going down)
+// Blue Г (180°): right vertical + bottom bar, same lean
+// Each pixel block = 4px
+function drawBitmexLogo(cx, cy, ps){
+  const R='#ee2b10', B='#1a4fff';
+
+  // Red Г pixel map [startCol, width, row] — 9 rows tall
+  const red=[
+    [2,6,0],[2,6,1],  // top horizontal bar
+    [1,2,2],[1,2,3],  // vertical, shift left
+    [0,2,4],[0,2,5],
+    [0,2,6],[0,2,7],
+    [0,2,8],
+  ];
+  // Blue Г (rotated 180°) — offset +5 cols from red
+  const bOff=5;
+  const blue=[
+    [bOff+4,2,0],[bOff+4,2,1], // vertical top
+    [bOff+4,2,2],[bOff+4,2,3],
+    [bOff+4,2,4],[bOff+4,2,5],
+    [bOff+2,2,6],[bOff+2,2,7], // shift left going down
+    [bOff+0,6,7],[bOff+0,6,8], // bottom horizontal bar
+  ];
+  const ox=cx - (10*ps)/2;
+  const oy=cy - (9*ps)/2;
+  red.forEach(([sc,w,row])=>{ctx.fillStyle=R; ctx.fillRect(ox+sc*ps,oy+row*ps,w*ps,ps);});
+  blue.forEach(([sc,w,row])=>{ctx.fillStyle=B; ctx.fillRect(ox+sc*ps,oy+row*ps,w*ps,ps);});
 }
 
-// ── Obstacles ───────────────────────────────────────────────────
+// ═══════════════════════════════════════════════════════
+//  GAME STATE
+// ═══════════════════════════════════════════════════════
+let state='splash'; // splash|idle|running|dead
+let score=0, hiScore=0, bonusTotal=0;
+let tick=0, speed=1.8;
+let splashTick=0;
+const SPLASH_LEN=160;
+
+const player={
+  x:30, cy:GROUND_Y-PR,
+  vy:0, onGround:true,
+  dead:false,
+  walkFrame:0, walkTick:0,
+  jumpSqueeze:0, // for squish on land
+};
+
 let obstacles=[], particles=[], floatTexts=[];
-let obstacleTimer=0, nextIn=90;
+let obsTick=0, nextObs=70;
 
-function getInterval(){return Math.max(46,100-score*0.04);}
+// ── Blink state for UI ──
+let blinkTick=0;
 
-function spawnObstacle(){
+// ═══════════════════════════════════════════════════════
+//  SPAWN
+// ═══════════════════════════════════════════════════════
+function spawnObs(){
   const isCrypto=Math.random()<0.28;
-  const r=isCrypto ? 13+Math.random()*6 : 15+Math.random()*8; // fiat bigger
-  const floatY=isCrypto&&Math.random()<0.45?35+Math.random()*35:0;
-  const cy=GROUND-r-floatY;
+  const floatH = isCrypto && Math.random()<0.45 ? 16+Math.floor(Math.random()*18) : 0;
+  const cy = GROUND_Y - COIN_R - floatH;
   if(isCrypto){
-    const d=CRYPTOS[Math.floor(Math.random()*CRYPTOS.length)];
-    obstacles.push({x:W+r+8,cy,r,type:'crypto',data:d,collected:false});
+    const d=CRYPTO_COINS[Math.floor(Math.random()*CRYPTO_COINS.length)];
+    obstacles.push({x:W+COIN_R+2, cy, type:'crypto', data:d, collected:false, floatPhase:Math.random()*Math.PI*2});
   } else {
-    const d=FIATS[Math.floor(Math.random()*FIATS.length)];
-    obstacles.push({x:W+r+8,cy,r,type:'fiat',data:d});
+    const d=FIAT_COINS[Math.floor(Math.random()*FIAT_COINS.length)];
+    obstacles.push({x:W+COIN_R+2, cy, type:'fiat', data:d});
   }
 }
 
-function emitParticles(x,y,col,n){
+// ═══════════════════════════════════════════════════════
+//  PARTICLES
+// ═══════════════════════════════════════════════════════
+function burst(x,y,col,n=10){
   for(let i=0;i<n;i++){
-    const a=(Math.PI*2*i/n)+Math.random()*0.5;
-    particles.push({x,y,vx:Math.cos(a)*(1.5+Math.random()*3.5),vy:Math.sin(a)*(1.5+Math.random()*3.5),life:1,col});
+    const a=Math.PI*2*i/n + Math.random()*0.4;
+    const spd=0.8+Math.random()*2;
+    particles.push({x,y,vx:Math.cos(a)*spd,vy:Math.sin(a)*spd,life:18+Math.random()*10,col,sz:2});
   }
 }
-function addFloat(x,y,text,col){floatTexts.push({x,y,text,col,life:1});}
-
-function jump(){
-  if(player.onGround&&state==='running'){
-    player.vy=-11.2; player.onGround=false;
-    if(tg)tg.HapticFeedback?.impactOccurred('light');
-  }
-}
-function collides(o){
-  const dx=player.x-o.x,dy=player.cy-o.cy;
-  return Math.sqrt(dx*dx+dy*dy)<R+o.r-4;
+function floatText(x,y,text,col){
+  floatTexts.push({x,y,text,col,life:40});
 }
 
-function drawGround(){
-  ctx.fillStyle='#0d0d20'; ctx.fillRect(0,GROUND,W,H-GROUND);
-  ctx.save(); ctx.globalAlpha=0.3;
-  ctx.fillStyle='#f7931a'; ctx.fillRect(0,GROUND,W,1); ctx.restore();
-  const tw=40,off=(frame*speed*0.55)%tw;
-  ctx.fillStyle='#181830';
-  for(let x=-off;x<W;x+=tw) ctx.fillRect(Math.round(x),GROUND+4,18,1);
+// ═══════════════════════════════════════════════════════
+//  COLLISION
+// ═══════════════════════════════════════════════════════
+function dist(ax,ay,bx,by){return Math.sqrt((ax-bx)**2+(ay-by)**2);}
+function hits(o){return dist(player.x,player.cy,o.x,o.cy)<PR+COIN_R-3;}
+
+// ═══════════════════════════════════════════════════════
+//  UPDATE
+// ═══════════════════════════════════════════════════════
+function updateSplash(){
+  if(state!=='splash') return;
+  splashTick++;
+  if(splashTick>=SPLASH_LEN) state='idle';
 }
 
 function update(){
   if(state!=='running') return;
-  frame++; score+=0.05; speed=4+score*0.013;
-  spdFill.style.width=Math.min(100,((speed-4)/7)*100)+'%';
+  tick++;
+  blinkTick++;
+  score += 0.04;
+  speed = 1.8 + score*0.008;
 
-  player.vy+=0.62; player.cy+=player.vy;
-  if(player.cy>=GROUND-R){player.cy=GROUND-R;player.vy=0;player.onGround=true;}
-  player.spin+=player.onGround?0.16:0.07;
+  // Player
+  player.vy += 0.5;
+  player.cy += player.vy;
+  if(player.cy >= GROUND_Y-PR){
+    if(player.vy>3) player.jumpSqueeze=6; // landing squish
+    player.cy=GROUND_Y-PR; player.vy=0; player.onGround=true;
+  }
+  if(player.jumpSqueeze>0) player.jumpSqueeze--;
+  if(player.onGround){
+    player.walkTick++;
+    if(player.walkTick%8===0) player.walkFrame=(player.walkFrame+1)%2;
+  }
 
-  obstacleTimer++;
-  if(obstacleTimer>=nextIn){spawnObstacle();obstacleTimer=0;nextIn=getInterval();}
+  // Obstacles
+  obsTick++;
+  if(obsTick>=nextObs){
+    spawnObs(); obsTick=0;
+    nextObs=Math.max(40, 75-score*0.03);
+  }
   obstacles.forEach(o=>{o.x-=speed;});
-  obstacles=obstacles.filter(o=>o.x+o.r>-40);
+  obstacles=obstacles.filter(o=>o.x>-20);
 
+  // Collisions
   for(let i=obstacles.length-1;i>=0;i--){
     const o=obstacles[i];
-    if(!collides(o)) continue;
-    if(o.type==='fiat'){die();return;}
+    if(!hits(o)) continue;
+    if(o.type==='fiat'){ die(); return; }
     if(o.type==='crypto'&&!o.collected){
       o.collected=true;
-      score+=o.data.bonus; bonusTotal+=o.data.bonus;
-      bonusEl.textContent='+'+bonusTotal+' BONUS';
-      emitParticles(o.x,o.cy,o.data.glow,18);
-      addFloat(o.x,o.cy-o.r-12,'+'+o.data.bonus+' '+o.data.label,'#a0ffa0');
-      if(tg)tg.HapticFeedback?.impactOccurred('medium');
+      bonusTotal+=o.data.bonus;          // бонус только в bonusTotal, не в score
+      burst(o.x,o.cy,o.data.glow,14);
+      floatText(o.x,o.cy-10,'+'+o.data.bonus+' '+o.data.label,o.data.glow);
+      sfxBonus();
       obstacles.splice(i,1);
     }
   }
 
-  particles.forEach(p=>{p.x+=p.vx;p.y+=p.vy;p.vy+=0.12;p.life-=0.035;});
+  // Particles & floats
+  particles.forEach(p=>{p.x+=p.vx;p.y+=p.vy;p.vy+=0.08;p.life--;});
   particles=particles.filter(p=>p.life>0);
-  floatTexts.forEach(t=>{t.y-=0.9;t.life-=0.022;});
+  floatTexts.forEach(t=>{t.y-=0.5;t.life--;});
   floatTexts=floatTexts.filter(t=>t.life>0);
-
-  scoreEl.textContent='₿ '+Math.floor(score);
-}
-
-function draw(){
-  ctx.clearRect(0,0,W,H);
-  ctx.fillStyle='#060610'; ctx.fillRect(0,0,W,H);
-
-  stars.forEach(s=>{
-    ctx.globalAlpha=(0.3+0.7*Math.abs(Math.sin(frame*0.022+s.b*9)))*0.85;
-    ctx.fillStyle='#ffffff';
-    ctx.fillRect(Math.round(s.x),Math.round(s.y),s.s,s.s);
-  });
-  ctx.globalAlpha=1;
-
-  // Moon
-  ctx.fillStyle='#c8c8f8';
-  ctx.beginPath();ctx.arc(W-45,25,13,0,Math.PI*2);ctx.fill();
-  ctx.fillStyle='#060610';
-  ctx.beginPath();ctx.arc(W-38,20,11,0,Math.PI*2);ctx.fill();
-
-  drawGround();
-
-  obstacles.forEach(o=>{
-    if(o.collected) return;
-    if(o.type==='fiat'){
-      o.data.draw(o.x,o.cy,o.r);
-      ctx.fillStyle='#aaa'; ctx.font='6px "Courier New"';
-      ctx.textAlign='center'; ctx.textBaseline='top';
-      ctx.fillText(o.data.label,o.x,o.cy+o.r+2);
-    } else {
-      const fo=Math.sin(frame*0.055+o.x*0.01)*3;
-      const dcy=o.cy+fo;
-
-      // Extra outer glow rings
-      ctx.save();
-      const pulse=0.3+0.25*Math.sin(frame*0.1+o.x);
-      ctx.beginPath();ctx.arc(o.x,dcy,o.r+10,0,Math.PI*2);
-      ctx.strokeStyle=o.data.glow; ctx.globalAlpha=pulse*0.35; ctx.lineWidth=3; ctx.stroke();
-      ctx.beginPath();ctx.arc(o.x,dcy,o.r+6,0,Math.PI*2);
-      ctx.globalAlpha=pulse*0.55; ctx.lineWidth=2; ctx.stroke();
-      ctx.restore();
-
-      o.data.draw(o.x,dcy,o.r,28+12*Math.sin(frame*0.08));
-
-      ctx.fillStyle='#70ff70'; ctx.font='bold 7px "Courier New"';
-      ctx.textAlign='center'; ctx.textBaseline='bottom';
-      ctx.fillText('+'+o.data.bonus,o.x,dcy-o.r-3);
-      ctx.fillStyle=o.data.glow; ctx.font='6px "Courier New"';
-      ctx.textBaseline='top';
-      ctx.fillText(o.data.label,o.x,dcy+o.r+2);
-    }
-  });
-
-  drawBitcoin(player.x,player.cy,player.dead);
-
-  particles.forEach(p=>{
-    ctx.globalAlpha=p.life; ctx.fillStyle=p.col;
-    ctx.fillRect(Math.round(p.x),Math.round(p.y),3,3);
-  });
-  ctx.globalAlpha=1;
-
-  floatTexts.forEach(t=>{
-    ctx.globalAlpha=t.life; ctx.fillStyle=t.col;
-    ctx.font='bold 11px "Courier New"';
-    ctx.textAlign='center'; ctx.textBaseline='middle';
-    ctx.fillText(t.text,t.x,t.y);
-  });
-  ctx.globalAlpha=1;
-
-  if(state==='idle'){
-    ctx.fillStyle='rgba(6,6,16,0.72)'; ctx.fillRect(0,0,W,H);
-    coinBase(W/2,H/2-30,22,'#f7931a','#a04800','#ffcc55',25);
-    ctx.fillStyle='#5a2a00';
-    ctx.font=`bold ${Math.round(22*1.2)}px Arial`;
-    ctx.textAlign='center'; ctx.textBaseline='middle';
-    ctx.fillText('₿',W/2,H/2-30+1);
-    ctx.fillStyle='#f7931a'; ctx.font='bold 19px "Courier New"';
-    ctx.textBaseline='middle';
-    ctx.fillText('BITCOIN RUNNER',W/2,H/2+5);
-    ctx.fillStyle='#444480'; ctx.font='9px "Courier New"';
-    ctx.fillText('tap / space / ↑  to start',W/2,H/2+22);
-    ctx.textAlign='left'; ctx.textBaseline='alphabetic';
-  }
-
-  if(state==='dead'){
-    ctx.fillStyle='rgba(6,6,16,0.68)'; ctx.fillRect(0,0,W,H);
-    ctx.fillStyle='#ff4040'; ctx.font='bold 22px "Courier New"';
-    ctx.textAlign='center'; ctx.textBaseline='middle';
-    ctx.fillText('REKT',W/2,H/2-20);
-    ctx.fillStyle='#f7931a'; ctx.font='13px "Courier New"';
-    ctx.fillText('₿ '+Math.floor(score),W/2,H/2);
-    if(bonusTotal>0){
-      ctx.fillStyle='#80ff80'; ctx.font='10px "Courier New"';
-      ctx.fillText('crypto bonus: +'+bonusTotal,W/2,H/2+16);
-    }
-    ctx.fillStyle='#444480'; ctx.font='9px "Courier New"';
-    ctx.fillText('tap to retry',W/2,H/2+32);
-    ctx.textAlign='left'; ctx.textBaseline='alphabetic';
-  }
 }
 
 function die(){
   state='dead'; player.dead=true;
-  emitParticles(player.x,player.cy,'#f7931a',18);
-  const t=Math.floor(score);
-  if(t>hiScore){hiScore=t;hiEl.textContent='BEST: '+hiScore;}
-  msgEl.textContent='TAP TO RETRY'; msgEl.classList.add('lit');
-  if(tg)tg.HapticFeedback?.notificationOccurred('error');
+  burst(player.x,player.cy,P.orange,16);
+  const total=Math.floor(score)+bonusTotal;
+  if(total>hiScore) hiScore=total;
+  sfxDie();
+}
+
+function jump(){
+  if(player.onGround&&state==='running'){
+    player.vy=-7.5; player.onGround=false;
+    player.jumpSqueeze=0;
+    sfxJump();
+  }
 }
 
 function resetGame(){
-  score=0;frame=0;speed=4;bonusTotal=0;
+  score=0;tick=0;speed=1.8;bonusTotal=0;
   obstacles=[];particles=[];floatTexts=[];
-  obstacleTimer=0;nextIn=90;
-  player.cy=GROUND-R;player.vy=0;player.onGround=true;player.dead=false;player.spin=0;
-  spdFill.style.width='0%';
-  scoreEl.textContent='₿ 0';bonusEl.textContent='';
+  obsTick=0;nextObs=70;
+  player.cy=GROUND_Y-PR;player.vy=0;player.onGround=true;
+  player.dead=false;player.walkFrame=0;player.walkTick=0;player.jumpSqueeze=0;
+  blinkTick=0;
+}
+
+// ═══════════════════════════════════════════════════════
+//  DRAW
+// ═══════════════════════════════════════════════════════
+
+function drawBg(){
+  // Sky gradient (2 bands)
+  ctx.fillStyle=P.bgDark; ctx.fillRect(0,0,W,GROUND_Y*0.5);
+  ctx.fillStyle=P.bg;     ctx.fillRect(0,GROUND_Y*0.5,W,GROUND_Y*0.5);
+
+  // Stars (twinkle every 20 ticks)
+  STARS.forEach(s=>{
+    const on = Math.floor((tick*0.05+s.b*10))%3!==0;
+    if(!on) return;
+    ctx.fillStyle=P.white;
+    ctx.fillRect(Math.round(s.x),Math.round(s.y),s.s,s.s);
+  });
+
+  // Moon
+  sprite(MOON_SPR,MOON_PAL,W-36,4,2);
+
+  // City silhouette — серые здания без окон, не отвлекают
+  const cityOff = (tick*speed*0.12)%W;
+  BUILDINGS.forEach(b=>{
+    const bx=Math.round(((b.x-cityOff)%W+W)%W);
+    // Тёмно-серый силуэт
+    ctx.fillStyle='#1c1c28';
+    ctx.fillRect(bx, GROUND_Y-b.h, b.w, b.h);
+    // Чуть светлее верхний край (1px) для читаемости
+    ctx.fillStyle='#2a2a3a';
+    ctx.fillRect(bx, GROUND_Y-b.h, b.w, 1);
+  });
+}
+
+function drawGround(){
+  // Ground fill
+  ctx.fillStyle=P.ground;
+  ctx.fillRect(0,GROUND_Y,W,H-GROUND_Y);
+  // Top line (orange tint)
+  ctx.fillStyle=P.orangeD;
+  ctx.fillRect(0,GROUND_Y,W,1);
+  // Scrolling tiles
+  const tileW=16, off=Math.round((tick*speed*0.7))%tileW;
+  ctx.fillStyle=P.groundT;
+  for(let x=-off;x<W;x+=tileW){
+    ctx.fillRect(Math.round(x),GROUND_Y+2,8,1);
+    ctx.fillRect(Math.round(x),GROUND_Y+6,8,1);
+  }
+}
+
+function drawPlayer(){
+  const cx=Math.round(player.x);
+  const cy=Math.round(player.cy);
+  const sq = player.jumpSqueeze>0?1:0;
+  const scW = 1+sq, scH = 1-sq; // squish on land (pixel-art style: just offset)
+
+  if(player.dead){
+    drawCoin(BTC_DEAD_SPR, BTC_DEAD_PAL, cx, cy, COIN_PS);
+    return;
+  }
+
+  // Walk animation: shift sprite down 1px on frame 1
+  const wOff = (player.onGround && player.walkFrame===1) ? 1 : 0;
+  drawCoin(BTC_SPR, BTC_PAL, cx, cy+wOff, COIN_PS);
+
+  // Ground shadow
+  if(player.onGround){
+    ctx.fillStyle='rgba(0,0,0,0.4)';
+    ctx.fillRect(cx-7,GROUND_Y+1,14,2);
+  }
+}
+
+function drawObstacles(){
+  obstacles.forEach(o=>{
+    if(o.collected) return;
+    let dcy = o.cy;
+    if(o.type==='crypto'){
+      // 4-frame float: discrete steps
+      const fStep = Math.floor(tick*0.08 + (o.floatPhase||0)*4)%8;
+      dcy += fStep<4 ? fStep-2 : 6-fStep; // -2,-1,0,1,2,1,0,-1
+
+      // Glow: alternating pixels around coin
+      if(Math.floor(tick*0.15)%2===0){
+        ctx.fillStyle=o.data.glow;
+        const r=COIN_R+3;
+        [[0,-r],[r,0],[0,r],[-r,0]].forEach(([dx,dy])=>{
+          ctx.fillRect(Math.round(o.x+dx)-1, Math.round(dcy+dy)-1, 2, 2);
+        });
+        // diagonal
+        const rd=Math.round(r*0.7);
+        [[rd,-rd],[rd,rd],[-rd,rd],[-rd,-rd]].forEach(([dx,dy])=>{
+          ctx.fillRect(Math.round(o.x+dx), Math.round(dcy+dy), 1, 1);
+        });
+      }
+    }
+    drawCoin(o.data.spr, o.data.pal, Math.round(o.x), Math.round(dcy), COIN_PS);
+
+    // Label
+    const lw=pxTextW(o.data.label,1);
+    pxText(o.data.label, Math.round(o.x-lw/2), Math.round(dcy+COIN_R+2), 1,
+      o.type==='crypto'?o.data.glow:P.gray);
+
+    // Bonus hint for crypto
+    if(o.type==='crypto'){
+      const bstr='+'+o.data.bonus;
+      const bw=pxTextW(bstr,1);
+      pxText(bstr, Math.round(o.x-bw/2), Math.round(dcy-COIN_R-8), 1, P.green);
+    }
+  });
+}
+
+function drawParticles(){
+  particles.forEach(p=>{
+    ctx.fillStyle=p.col;
+    const a=Math.min(1,p.life/10);
+    ctx.globalAlpha=a;
+    ctx.fillRect(Math.round(p.x),Math.round(p.y),p.sz,p.sz);
+  });
+  ctx.globalAlpha=1;
+}
+
+function drawFloatTexts(){
+  floatTexts.forEach(t=>{
+    const a=Math.min(1,t.life/15);
+    ctx.globalAlpha=a;
+    const w=pxTextW(t.text,1);
+    pxText(t.text, Math.round(t.x-w/2), Math.round(t.y), 1, t.col);
+  });
+  ctx.globalAlpha=1;
+}
+
+// ── HUD ──
+function drawHUD(){
+  // ₿ drawn as pixel glyph: letter B with vertical bar through it
+  // We draw it manually since font ₿ may render as Ç-like
+  // B shape: left vert + two bumps right + vertical center bar
+  const bx=3, by=3, sc=1;
+  // Draw pixel B manually: 5×7
+  const BTCGLYPH=[
+    '11110',
+    '10001',
+    '10001',
+    '11110',
+    '10001',
+    '10001',
+    '11110',
+  ];
+  ctx.fillStyle=P.orange;
+  BTCGLYPH.forEach((row,gy)=>{
+    for(let gx=0;gx<5;gx++){
+      if(row[gx]==='1') ctx.fillRect(bx+gx*sc, by+gy*sc, sc, sc);
+    }
+  });
+  // vertical bar through middle of B (cols 2, rows 0-6 at y=by-1 and by+7)
+  ctx.fillRect(bx+2, by-1, 1, 1);
+  ctx.fillRect(bx+2, by+7, 1, 1);
+
+  // Score number
+  pxText(String(Math.floor(score)), bx+7, by, 1, P.orange);
+
+  // Hi — bright yellow so it stands out against moon
+  const hi='HI '+hiScore;
+  const hiW=pxTextW(hi,1);
+  pxText(hi, W-hiW-2, 3, 1, P.yellow);
+
+  // Bonus in center
+  if(bonusTotal>0){
+    const bt='+'+bonusTotal;
+    const btW=pxTextW(bt,1);
+    pxText(bt, Math.floor(W/2-btW/2), 3, 1, P.green);
+  }
+}
+
+// ── SPLASH SCREEN ──
+function drawSplash(){
+  ctx.fillStyle=P.black; ctx.fillRect(0,0,W,H);
+
+  // CRT scanlines
+  for(let sy=0;sy<H;sy+=2){
+    ctx.fillStyle='rgba(0,0,0,0.25)';
+    ctx.fillRect(0,sy,W,1);
+  }
+
+  // Stars
+  STARS.forEach(s=>{
+    ctx.fillStyle=P.white; ctx.globalAlpha=0.5+0.5*Math.abs(Math.sin(splashTick*0.04+s.b*6));
+    ctx.fillRect(Math.round(s.x),Math.round(s.y),s.s,s.s);
+  });
+  ctx.globalAlpha=1;
+
+  const fadeIn=Math.min(1,splashTick/50);
+  ctx.globalAlpha=fadeIn;
+
+  // ── BitMEX logo ──
+  // textPS=2 → text height = 7*2 = 14px. Подгоняем лого под ту же высоту.
+  // logoPS=2 → logoH = 9*2 = 18px ≈ 14px текста (чуть крупнее — ок)
+  const logoPS=2;
+  const logoW=10*logoPS, logoH=9*logoPS; // 20×18px
+  const textPS=2, textSp=1;
+  const textW=pxTextW('BITMEX',textPS,textSp);
+  const gap=6;
+  const totalW=logoW+gap+textW;
+  const lx=Math.round(W/2-totalW/2);
+  const ly=Math.round(H/2-20);
+
+  // Вертикально центрируем лого относительно текста (textH=14px)
+  const textH=7*textPS;
+  const logoOffY=Math.round((textH-logoH)/2);
+  drawBitmexLogo(lx+logoW/2, ly+logoH/2+logoOffY, logoPS);
+
+  // Shadow
+  ctx.globalAlpha=fadeIn*0.35;
+  pxText('BITMEX', lx+logoW+gap+1, ly+1, textPS, P.black, textSp);
+  ctx.globalAlpha=fadeIn;
+  pxText('BITMEX', lx+logoW+gap, ly, textPS, P.white, textSp);
+
+  // PRESENTS
+  const pBlink = Math.floor(splashTick*0.08)%2===0;
+  if(pBlink){
+    const pW=pxTextW('PRESENTS',1);
+    pxText('PRESENTS', Math.round(W/2-pW/2), ly+logoH+6, 1, P.orange);
+  }
+
+  // Progress bar
+  const prog=Math.min(1,splashTick/SPLASH_LEN);
+  const pbW=80,pbH=2,pbx=Math.round(W/2-pbW/2),pby=H-10;
+  ctx.fillStyle=P.darkGray; ctx.fillRect(pbx,pby,pbW,pbH);
+  ctx.fillStyle=P.orange;   ctx.fillRect(pbx,pby,Math.round(pbW*prog),pbH);
+  // TAP TO SKIP
+  if(Math.floor(splashTick*0.06)%2===0){
+    const sk='TAP TO SKIP';
+    const skW=pxTextW(sk,1);
+    pxText(sk,Math.round(W/2-skW/2),H-7,1,P.darkGray);
+  }
+
+  ctx.globalAlpha=1;
+}
+
+// ── IDLE SCREEN ──
+function drawIdle(){
+  drawBg(); drawGround();
+  // Player standing
+  drawCoin(BTC_SPR,BTC_PAL,player.x,player.cy,COIN_PS);
+
+  // Title box — расширяем вниз чтобы нижняя линия не налезала на hint
+  ctx.fillStyle=P.black;
+  ctx.fillRect(W/2-52,H/2-26,104,46);
+  ctx.fillStyle=P.orange;
+  ctx.fillRect(W/2-52,H/2-26,104,1);
+  ctx.fillRect(W/2-52,H/2+20,104,1);  // опущена на 8px ниже
+
+  const t1='BITCOIN RUNNER';
+  pxText(t1, Math.round(W/2-pxTextW(t1,1)/2), H/2-22, 1, P.orange);
+
+  const blink=Math.floor(blinkTick*0.06)%2===0;
+  if(blink){
+    const t2='> TAP TO START <';
+    pxText(t2, Math.round(W/2-pxTextW(t2,1)/2), H/2-10, 1, P.white);
+  }
+
+  // hint — внутри рамки, над нижней линией
+  const h1='AVOID FIAT  COLLECT CRYPTO';
+  pxText(h1, Math.round(W/2-pxTextW(h1,1)/2), H/2+2, 1, P.darkGray);
+
+  drawHUD();
+}
+
+// ── RUNNING SCREEN ──
+function drawRunning(){
+  drawBg(); drawGround();
+  drawObstacles();
+  drawPlayer();
+  drawParticles();
+  drawFloatTexts();
+  drawHUD();
+}
+
+// ── DEAD SCREEN ──
+function drawDead(){
+  drawBg(); drawGround();
+  drawObstacles();
+  drawPlayer();
+  drawParticles();
+
+  // Game over box
+  ctx.fillStyle=P.black;
+  ctx.fillRect(W/2-50,H/2-34,100,58);
+  ctx.fillStyle=P.red;
+  ctx.fillRect(W/2-50,H/2-34,100,1);
+  ctx.fillRect(W/2-50,H/2+24,100,1);
+
+  pxText('REKT!', Math.round(W/2-pxTextW('REKT!',1)/2), H/2-30, 1, P.red);
+
+  // Base score
+  const baseStr=String(Math.floor(score));
+  const baseLabel='BASE  '+baseStr;
+  pxText(baseLabel, Math.round(W/2-pxTextW(baseLabel,1)/2), H/2-20, 1, P.orange);
+
+  // Bonus
+  if(bonusTotal>0){
+    const bt='BONUS +'+bonusTotal;
+    pxText(bt, Math.round(W/2-pxTextW(bt,1)/2), H/2-10, 1, P.green);
+  }
+
+  // Total
+  const total=Math.floor(score)+bonusTotal;
+  const totStr='TOTAL '+total;
+  pxText(totStr, Math.round(W/2-pxTextW(totStr,1)/2), H/2, 1, P.yellow);
+
+  const blink=Math.floor(blinkTick*0.07)%2===0;
+  if(blink){
+    const tr='TAP TO RETRY';
+    pxText(tr, Math.round(W/2-pxTextW(tr,1)/2), H/2+12, 1, P.white);
+  }
+
+  drawHUD();
+}
+
+// ═══════════════════════════════════════════════════════
+//  MAIN LOOP
+// ═══════════════════════════════════════════════════════
+function draw(){
+  ctx.clearRect(0,0,W,H);
+  if(state==='splash'){ drawSplash(); return; }
+  if(state==='idle')  { blinkTick++; drawIdle();    return; }
+  if(state==='running'){ drawRunning(); return; }
+  if(state==='dead')  { blinkTick++; drawDead();    return; }
 }
 
 function handleInput(){
-  if(state==='idle'){state='running';msgEl.textContent='';hintEl.style.opacity='0.5';return;}
-  if(state==='running'){jump();return;}
-  if(state==='dead'){resetGame();state='running';msgEl.textContent='';msgEl.classList.remove('lit');}
+  if(state==='splash'){ state='idle'; splashTick=0; return; }
+  if(state==='idle')  { state='running'; blinkTick=0; return; }
+  if(state==='running'){ jump(); return; }
+  if(state==='dead')  { resetGame(); state='running'; }
 }
 
+(function loop(){
+  updateSplash();
+  update();
+  if(state==='running') updateSpdBar();
+  draw();
+  requestAnimationFrame(loop);
+})();
+
+// ── Input ──
 document.addEventListener('keydown',e=>{
   if(['Space','ArrowUp'].includes(e.code)){e.preventDefault();handleInput();}
 });
 canvas.addEventListener('touchstart',e=>{e.preventDefault();handleInput();},{passive:false});
-canvas.addEventListener('mousedown',e=>{e.preventDefault();handleInput();});
+canvas.addEventListener('mousedown', e=>{e.preventDefault();handleInput();});
 document.addEventListener('touchstart',e=>{if(e.target!==canvas)handleInput();},{passive:true});
-
-(function loop(){update();draw();requestAnimationFrame(loop);})();
 </script>
 </body>
 </html>
