@@ -1,0 +1,532 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>Bitcoin Runner</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; touch-action:none; }
+  body {
+    background:#060610;
+    font-family:'Courier New',monospace;
+    display:flex; flex-direction:column;
+    align-items:center; justify-content:center;
+    height:100vh; overflow:hidden; color:#e0e0ff;
+  }
+  #gw { display:flex; flex-direction:column; align-items:center; width:100%; max-width:500px; padding:0 10px; }
+  #hud { display:flex; justify-content:space-between; align-items:center; width:100%; padding:0 2px 8px; font-size:13px; letter-spacing:1px; }
+  #sd { color:#f7931a; font-weight:bold; }
+  #bd { color:#a0ffa0; font-size:11px; min-width:80px; text-align:center; }
+  #hd { color:#5a5a9f; }
+  canvas { display:block; border:2px solid #1a1a40; width:100%; max-width:500px; background:#060610; border-radius:6px; }
+  #msg { margin-top:14px; font-size:12px; letter-spacing:3px; color:#5a5a9f; text-transform:uppercase; text-align:center; animation:blink 1.2s infinite; }
+  #msg.lit { color:#f7931a; }
+  #hint { margin-top:5px; font-size:10px; color:#2a2a4a; text-align:center; letter-spacing:1px; }
+  @keyframes blink { 0%,100%{opacity:1} 50%{opacity:0.15} }
+  #bars { display:flex; gap:8px; width:100%; margin-top:8px; align-items:center; }
+  #sl { font-size:10px; letter-spacing:2px; color:#2a2a5a; min-width:28px; }
+  #sb { flex:1; height:3px; background:#111128; border-radius:2px; overflow:hidden; }
+  #sf { height:100%; width:0%; background:linear-gradient(90deg,#f7931a,#ffe080); transition:width 0.3s; }
+</style>
+</head>
+<body>
+<div id="gw">
+  <div id="hud">
+    <span id="sd">₿ 0</span>
+    <span id="bd"></span>
+    <span id="hd">BEST: 0</span>
+  </div>
+  <canvas id="c" width="500" height="170"></canvas>
+  <div id="msg">TAP TO START</div>
+  <div id="hint">избегай фиат · врезайся в крипту за бонусы</div>
+  <div id="bars"><span id="sl">SPD</span><div id="sb"><div id="sf"></div></div></div>
+</div>
+<script>
+const tg = window.Telegram?.WebApp;
+if (tg) { tg.ready(); tg.expand(); }
+
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+const W=500, H=170, GROUND=H-30;
+const scoreEl=document.getElementById('sd'), bonusEl=document.getElementById('bd'),
+      hiEl=document.getElementById('hd'), msgEl=document.getElementById('msg'),
+      hintEl=document.getElementById('hint'), spdFill=document.getElementById('sf');
+
+let state='idle', score=0, hiScore=0, bonusTotal=0, frame=0, speed=4;
+
+// ── Coin drawing primitives ─────────────────────────────────────
+
+function brighten(hex,a){
+  let r=parseInt(hex.slice(1,3),16),g=parseInt(hex.slice(3,5),16),b=parseInt(hex.slice(5,7),16);
+  return '#'+[Math.min(255,r+a),Math.min(255,g+a),Math.min(255,b+a)].map(v=>v.toString(16).padStart(2,'0')).join('');
+}
+function darken(hex,a){return brighten(hex,-a);}
+function hexA(hex,alpha){
+  let r=parseInt(hex.slice(1,3),16),g=parseInt(hex.slice(3,5),16),b=parseInt(hex.slice(5,7),16);
+  return `rgba(${r},${g},${b},${alpha})`;
+}
+
+// Draw a shiny coin base
+function coinBase(cx,cy,r,bg,rim,glow,glowStrength){
+  ctx.save();
+  if(glow){
+    ctx.shadowColor=glow;
+    ctx.shadowBlur=glowStrength||14;
+  }
+  // Outer disc
+  ctx.beginPath(); ctx.arc(cx,cy,r,0,Math.PI*2);
+  ctx.fillStyle=bg; ctx.fill();
+  // Highlight arc top-left
+  const grad=ctx.createRadialGradient(cx-r*0.25,cy-r*0.28,r*0.05,cx,cy,r);
+  grad.addColorStop(0,hexA('#ffffff',0.35));
+  grad.addColorStop(0.5,hexA('#ffffff',0.05));
+  grad.addColorStop(1,hexA('#000000',0.25));
+  ctx.beginPath(); ctx.arc(cx,cy,r,0,Math.PI*2);
+  ctx.fillStyle=grad; ctx.fill();
+  // Rim
+  ctx.beginPath(); ctx.arc(cx,cy,r,0,Math.PI*2);
+  ctx.strokeStyle=rim; ctx.lineWidth=2.2; ctx.stroke();
+  ctx.shadowBlur=0;
+  ctx.restore();
+}
+
+// ── FIAT coin drawers ───────────────────────────────────────────
+
+function drawUSD(cx,cy,r){
+  coinBase(cx,cy,r,'#1a5c1a','#0d3d0d',null,0);
+  // White "$" with serifs via canvas text
+  ctx.save();
+  ctx.fillStyle='#e8ffe8';
+  ctx.font=`bold ${Math.round(r*1.3)}px Georgia`;
+  ctx.textAlign='center'; ctx.textBaseline='middle';
+  ctx.fillText('$',cx,cy+1);
+  // Vertical bar through $
+  ctx.restore();
+}
+
+function drawEUR(cx,cy,r){
+  coinBase(cx,cy,r,'#0a2a8a','#061a5a',null,0);
+  ctx.save();
+  ctx.fillStyle='#d4d4ff';
+  ctx.font=`bold ${Math.round(r*1.25)}px Georgia`;
+  ctx.textAlign='center'; ctx.textBaseline='middle';
+  ctx.fillText('€',cx+1,cy+1);
+  ctx.restore();
+}
+
+function drawJPY(cx,cy,r){
+  coinBase(cx,cy,r,'#7a1a1a','#4a0a0a',null,0);
+  ctx.save();
+  ctx.fillStyle='#ffd4d4';
+  ctx.font=`bold ${Math.round(r*1.2)}px Georgia`;
+  ctx.textAlign='center'; ctx.textBaseline='middle';
+  ctx.fillText('¥',cx,cy+1);
+  ctx.restore();
+}
+
+function drawGBP(cx,cy,r){
+  coinBase(cx,cy,r,'#5a1a6a','#380a44',null,0);
+  ctx.save();
+  ctx.fillStyle='#f0d0ff';
+  ctx.font=`bold ${Math.round(r*1.2)}px Georgia`;
+  ctx.textAlign='center'; ctx.textBaseline='middle';
+  ctx.fillText('£',cx,cy+1);
+  ctx.restore();
+}
+
+const FIATS = [
+  { label:'USD', draw:drawUSD },
+  { label:'EUR', draw:drawEUR },
+  { label:'JPY', draw:drawJPY },
+  { label:'GBP', draw:drawGBP },
+];
+
+// ── CRYPTO coin drawers ─────────────────────────────────────────
+
+function drawETH(cx,cy,r,g){
+  coinBase(cx,cy,r,'#3535a0',darken('#6060ff',20),'#a0a0ff',g);
+  ctx.save();
+  // Ethereum diamond shape
+  const s=r*0.52;
+  ctx.fillStyle='#c0c0ff';
+  ctx.beginPath();
+  ctx.moveTo(cx,cy-s*1.1);
+  ctx.lineTo(cx+s*0.65,cy-s*0.1);
+  ctx.lineTo(cx,cy+s*0.5);
+  ctx.lineTo(cx-s*0.65,cy-s*0.1);
+  ctx.closePath(); ctx.fill();
+  ctx.fillStyle='#e8e8ff';
+  ctx.beginPath();
+  ctx.moveTo(cx,cy+s*0.5);
+  ctx.lineTo(cx+s*0.65,cy+s*0.12);
+  ctx.lineTo(cx,cy+s*1.15);
+  ctx.lineTo(cx-s*0.65,cy+s*0.12);
+  ctx.closePath(); ctx.fill();
+  ctx.restore();
+}
+
+function drawSOL(cx,cy,r,g){
+  coinBase(cx,cy,r,'#6a28b8',darken('#9945ff',30),'#cc88ff',g);
+  ctx.save();
+  // Solana: 3 diagonal bars
+  const bw=r*1.05, bh=r*0.22, gap=r*0.3;
+  ctx.fillStyle='#e8b8ff';
+  for(let i=-1;i<=1;i++){
+    const y=cy+i*gap;
+    ctx.save();
+    ctx.translate(cx,y);
+    ctx.rotate(-0.28);
+    ctx.fillRect(-bw/2,-bh/2,bw,bh);
+    ctx.restore();
+  }
+  ctx.restore();
+}
+
+function drawAVAX(cx,cy,r,g){
+  coinBase(cx,cy,r,'#8b1a1a',darken('#e84142',30),'#ff8080',g);
+  ctx.save();
+  // AVAX: "A" shape
+  const s=r*0.65;
+  ctx.strokeStyle='#ffcccc'; ctx.lineWidth=r*0.2; ctx.lineCap='round'; ctx.lineJoin='round';
+  ctx.beginPath();
+  ctx.moveTo(cx-s*0.7,cy+s*0.7);
+  ctx.lineTo(cx,cy-s*0.8);
+  ctx.lineTo(cx+s*0.7,cy+s*0.7);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(cx-s*0.35,cy+s*0.15);
+  ctx.lineTo(cx+s*0.35,cy+s*0.15);
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawXRP(cx,cy,r,g){
+  coinBase(cx,cy,r,'#0a5a7a',darken('#00aad4',30),'#55eeff',g);
+  ctx.save();
+  const s=r*0.5;
+  ctx.strokeStyle='#aaeeff'; ctx.lineWidth=r*0.18; ctx.lineCap='round';
+  // X shape
+  ctx.beginPath();
+  ctx.moveTo(cx-s,cy-s); ctx.lineTo(cx+s,cy+s); ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(cx+s,cy-s); ctx.lineTo(cx-s,cy+s); ctx.stroke();
+  // Middle dot
+  ctx.beginPath(); ctx.arc(cx,cy,r*0.12,0,Math.PI*2);
+  ctx.fillStyle='#aaeeff'; ctx.fill();
+  ctx.restore();
+}
+
+function drawADA(cx,cy,r,g){
+  coinBase(cx,cy,r,'#0d4a2a',darken('#0d3dbf',20),'#55ffbb',g);
+  ctx.save();
+  // ADA: Cardano cross of dots
+  ctx.fillStyle='#88ffcc';
+  const positions=[
+    [0,-1],[0.87,-0.5],[0.87,0.5],[0,1],[-0.87,0.5],[-0.87,-0.5],
+    [0,-0.5],[0.43,-0.25],[0.43,0.25],[0,0.5],[-0.43,0.25],[-0.43,-0.25],[0,0]
+  ];
+  positions.forEach(([dx,dy])=>{
+    ctx.beginPath();
+    ctx.arc(cx+dx*r*0.65,cy+dy*r*0.65,r*0.1,0,Math.PI*2);
+    ctx.fill();
+  });
+  ctx.restore();
+}
+
+function drawBNB(cx,cy,r,g){
+  coinBase(cx,cy,r,'#7a4800',darken('#f3ba2f',50),'#ffd060',g);
+  ctx.save();
+  // BNB: rotated square / diamond outline with inner cross
+  const s=r*0.58;
+  ctx.strokeStyle='#ffe8a0'; ctx.lineWidth=r*0.17; ctx.lineJoin='round';
+  ctx.save(); ctx.translate(cx,cy); ctx.rotate(Math.PI/4);
+  ctx.strokeRect(-s/2,-s/2,s,s);
+  ctx.restore();
+  ctx.beginPath();
+  ctx.moveTo(cx-s*0.4,cy); ctx.lineTo(cx+s*0.4,cy);
+  ctx.moveTo(cx,cy-s*0.4); ctx.lineTo(cx,cy+s*0.4);
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawDOT(cx,cy,r,g){
+  coinBase(cx,cy,r,'#7a0a5a',darken('#e6007a',30),'#ff55cc',g);
+  ctx.save();
+  // DOT: central circle + 4 smaller orbiting
+  ctx.fillStyle='#ffaaee';
+  ctx.beginPath(); ctx.arc(cx,cy,r*0.22,0,Math.PI*2); ctx.fill();
+  const orb=r*0.6;
+  [[0,-1],[0,1],[-1,0],[1,0]].forEach(([dx,dy])=>{
+    ctx.beginPath();
+    ctx.arc(cx+dx*orb,cy+dy*orb,r*0.12,0,Math.PI*2);
+    ctx.fill();
+  });
+  ctx.restore();
+}
+
+const CRYPTOS=[
+  { label:'ETH',  bonus:10, glow:'#a0a0ff', draw:drawETH  },
+  { label:'SOL',  bonus:8,  glow:'#cc88ff', draw:drawSOL  },
+  { label:'AVAX', bonus:9,  glow:'#ff8080', draw:drawAVAX },
+  { label:'XRP',  bonus:5,  glow:'#55eeff', draw:drawXRP  },
+  { label:'ADA',  bonus:7,  glow:'#55ffbb', draw:drawADA  },
+  { label:'BNB',  bonus:6,  glow:'#ffd060', draw:drawBNB  },
+  { label:'DOT',  bonus:6,  glow:'#ff55cc', draw:drawDOT  },
+];
+
+// ── Stars ───────────────────────────────────────────────────────
+const stars=Array.from({length:55},()=>({
+  x:Math.random()*W, y:Math.random()*(GROUND-12),
+  s:Math.random()<0.25?2:1, b:Math.random()
+}));
+
+// ── Player ──────────────────────────────────────────────────────
+const R=15;
+const player={x:70, cy:GROUND-R, vy:0, onGround:true, dead:false, spin:0};
+
+function drawBitcoin(cx,cy,dead){
+  if(dead){
+    ctx.save(); ctx.globalAlpha=0.55;
+    coinBase(cx,cy,R,'#803000','#401800',null,0);
+    ctx.fillStyle='#ff8060';
+    ctx.font=`bold ${Math.round(R*1.15)}px Arial`;
+    ctx.textAlign='center'; ctx.textBaseline='middle';
+    ctx.fillText('✕',cx,cy+1);
+    ctx.restore(); return;
+  }
+  if(player.onGround){
+    ctx.save(); ctx.globalAlpha=0.18;
+    ctx.beginPath(); ctx.ellipse(cx,GROUND+4,R*0.85,4,0,0,Math.PI*2);
+    ctx.fillStyle='#000'; ctx.fill(); ctx.restore();
+  }
+  ctx.save();
+  const scX=Math.abs(Math.cos(player.spin))*0.35+0.65;
+  ctx.translate(cx,cy); ctx.scale(scX,1); ctx.translate(-cx,-cy);
+  coinBase(cx,cy,R,'#f7931a','#a04800','#ffcc55',22);
+  // ₿ symbol
+  ctx.fillStyle='#5a2a00';
+  ctx.font=`bold ${Math.round(R*1.2)}px Arial`;
+  ctx.textAlign='center'; ctx.textBaseline='middle';
+  ctx.fillText('₿',cx,cy+1);
+  ctx.restore();
+}
+
+// ── Obstacles ───────────────────────────────────────────────────
+let obstacles=[], particles=[], floatTexts=[];
+let obstacleTimer=0, nextIn=90;
+
+function getInterval(){return Math.max(46,100-score*0.04);}
+
+function spawnObstacle(){
+  const isCrypto=Math.random()<0.28;
+  const r=isCrypto ? 13+Math.random()*6 : 15+Math.random()*8; // fiat bigger
+  const floatY=isCrypto&&Math.random()<0.45?35+Math.random()*35:0;
+  const cy=GROUND-r-floatY;
+  if(isCrypto){
+    const d=CRYPTOS[Math.floor(Math.random()*CRYPTOS.length)];
+    obstacles.push({x:W+r+8,cy,r,type:'crypto',data:d,collected:false});
+  } else {
+    const d=FIATS[Math.floor(Math.random()*FIATS.length)];
+    obstacles.push({x:W+r+8,cy,r,type:'fiat',data:d});
+  }
+}
+
+function emitParticles(x,y,col,n){
+  for(let i=0;i<n;i++){
+    const a=(Math.PI*2*i/n)+Math.random()*0.5;
+    particles.push({x,y,vx:Math.cos(a)*(1.5+Math.random()*3.5),vy:Math.sin(a)*(1.5+Math.random()*3.5),life:1,col});
+  }
+}
+function addFloat(x,y,text,col){floatTexts.push({x,y,text,col,life:1});}
+
+function jump(){
+  if(player.onGround&&state==='running'){
+    player.vy=-11.2; player.onGround=false;
+    if(tg)tg.HapticFeedback?.impactOccurred('light');
+  }
+}
+function collides(o){
+  const dx=player.x-o.x,dy=player.cy-o.cy;
+  return Math.sqrt(dx*dx+dy*dy)<R+o.r-4;
+}
+
+function drawGround(){
+  ctx.fillStyle='#0d0d20'; ctx.fillRect(0,GROUND,W,H-GROUND);
+  ctx.save(); ctx.globalAlpha=0.3;
+  ctx.fillStyle='#f7931a'; ctx.fillRect(0,GROUND,W,1); ctx.restore();
+  const tw=40,off=(frame*speed*0.55)%tw;
+  ctx.fillStyle='#181830';
+  for(let x=-off;x<W;x+=tw) ctx.fillRect(Math.round(x),GROUND+4,18,1);
+}
+
+function update(){
+  if(state!=='running') return;
+  frame++; score+=0.05; speed=4+score*0.013;
+  spdFill.style.width=Math.min(100,((speed-4)/7)*100)+'%';
+
+  player.vy+=0.62; player.cy+=player.vy;
+  if(player.cy>=GROUND-R){player.cy=GROUND-R;player.vy=0;player.onGround=true;}
+  player.spin+=player.onGround?0.16:0.07;
+
+  obstacleTimer++;
+  if(obstacleTimer>=nextIn){spawnObstacle();obstacleTimer=0;nextIn=getInterval();}
+  obstacles.forEach(o=>{o.x-=speed;});
+  obstacles=obstacles.filter(o=>o.x+o.r>-40);
+
+  for(let i=obstacles.length-1;i>=0;i--){
+    const o=obstacles[i];
+    if(!collides(o)) continue;
+    if(o.type==='fiat'){die();return;}
+    if(o.type==='crypto'&&!o.collected){
+      o.collected=true;
+      score+=o.data.bonus; bonusTotal+=o.data.bonus;
+      bonusEl.textContent='+'+bonusTotal+' BONUS';
+      emitParticles(o.x,o.cy,o.data.glow,18);
+      addFloat(o.x,o.cy-o.r-12,'+'+o.data.bonus+' '+o.data.label,'#a0ffa0');
+      if(tg)tg.HapticFeedback?.impactOccurred('medium');
+      obstacles.splice(i,1);
+    }
+  }
+
+  particles.forEach(p=>{p.x+=p.vx;p.y+=p.vy;p.vy+=0.12;p.life-=0.035;});
+  particles=particles.filter(p=>p.life>0);
+  floatTexts.forEach(t=>{t.y-=0.9;t.life-=0.022;});
+  floatTexts=floatTexts.filter(t=>t.life>0);
+
+  scoreEl.textContent='₿ '+Math.floor(score);
+}
+
+function draw(){
+  ctx.clearRect(0,0,W,H);
+  ctx.fillStyle='#060610'; ctx.fillRect(0,0,W,H);
+
+  stars.forEach(s=>{
+    ctx.globalAlpha=(0.3+0.7*Math.abs(Math.sin(frame*0.022+s.b*9)))*0.85;
+    ctx.fillStyle='#ffffff';
+    ctx.fillRect(Math.round(s.x),Math.round(s.y),s.s,s.s);
+  });
+  ctx.globalAlpha=1;
+
+  // Moon
+  ctx.fillStyle='#c8c8f8';
+  ctx.beginPath();ctx.arc(W-45,25,13,0,Math.PI*2);ctx.fill();
+  ctx.fillStyle='#060610';
+  ctx.beginPath();ctx.arc(W-38,20,11,0,Math.PI*2);ctx.fill();
+
+  drawGround();
+
+  obstacles.forEach(o=>{
+    if(o.collected) return;
+    if(o.type==='fiat'){
+      o.data.draw(o.x,o.cy,o.r);
+      ctx.fillStyle='#aaa'; ctx.font='6px "Courier New"';
+      ctx.textAlign='center'; ctx.textBaseline='top';
+      ctx.fillText(o.data.label,o.x,o.cy+o.r+2);
+    } else {
+      const fo=Math.sin(frame*0.055+o.x*0.01)*3;
+      const dcy=o.cy+fo;
+
+      // Extra outer glow rings
+      ctx.save();
+      const pulse=0.3+0.25*Math.sin(frame*0.1+o.x);
+      ctx.beginPath();ctx.arc(o.x,dcy,o.r+10,0,Math.PI*2);
+      ctx.strokeStyle=o.data.glow; ctx.globalAlpha=pulse*0.35; ctx.lineWidth=3; ctx.stroke();
+      ctx.beginPath();ctx.arc(o.x,dcy,o.r+6,0,Math.PI*2);
+      ctx.globalAlpha=pulse*0.55; ctx.lineWidth=2; ctx.stroke();
+      ctx.restore();
+
+      o.data.draw(o.x,dcy,o.r,28+12*Math.sin(frame*0.08));
+
+      ctx.fillStyle='#70ff70'; ctx.font='bold 7px "Courier New"';
+      ctx.textAlign='center'; ctx.textBaseline='bottom';
+      ctx.fillText('+'+o.data.bonus,o.x,dcy-o.r-3);
+      ctx.fillStyle=o.data.glow; ctx.font='6px "Courier New"';
+      ctx.textBaseline='top';
+      ctx.fillText(o.data.label,o.x,dcy+o.r+2);
+    }
+  });
+
+  drawBitcoin(player.x,player.cy,player.dead);
+
+  particles.forEach(p=>{
+    ctx.globalAlpha=p.life; ctx.fillStyle=p.col;
+    ctx.fillRect(Math.round(p.x),Math.round(p.y),3,3);
+  });
+  ctx.globalAlpha=1;
+
+  floatTexts.forEach(t=>{
+    ctx.globalAlpha=t.life; ctx.fillStyle=t.col;
+    ctx.font='bold 11px "Courier New"';
+    ctx.textAlign='center'; ctx.textBaseline='middle';
+    ctx.fillText(t.text,t.x,t.y);
+  });
+  ctx.globalAlpha=1;
+
+  if(state==='idle'){
+    ctx.fillStyle='rgba(6,6,16,0.72)'; ctx.fillRect(0,0,W,H);
+    coinBase(W/2,H/2-30,22,'#f7931a','#a04800','#ffcc55',25);
+    ctx.fillStyle='#5a2a00';
+    ctx.font=`bold ${Math.round(22*1.2)}px Arial`;
+    ctx.textAlign='center'; ctx.textBaseline='middle';
+    ctx.fillText('₿',W/2,H/2-30+1);
+    ctx.fillStyle='#f7931a'; ctx.font='bold 19px "Courier New"';
+    ctx.textBaseline='middle';
+    ctx.fillText('BITCOIN RUNNER',W/2,H/2+5);
+    ctx.fillStyle='#444480'; ctx.font='9px "Courier New"';
+    ctx.fillText('tap / space / ↑  to start',W/2,H/2+22);
+    ctx.textAlign='left'; ctx.textBaseline='alphabetic';
+  }
+
+  if(state==='dead'){
+    ctx.fillStyle='rgba(6,6,16,0.68)'; ctx.fillRect(0,0,W,H);
+    ctx.fillStyle='#ff4040'; ctx.font='bold 22px "Courier New"';
+    ctx.textAlign='center'; ctx.textBaseline='middle';
+    ctx.fillText('REKT',W/2,H/2-20);
+    ctx.fillStyle='#f7931a'; ctx.font='13px "Courier New"';
+    ctx.fillText('₿ '+Math.floor(score),W/2,H/2);
+    if(bonusTotal>0){
+      ctx.fillStyle='#80ff80'; ctx.font='10px "Courier New"';
+      ctx.fillText('crypto bonus: +'+bonusTotal,W/2,H/2+16);
+    }
+    ctx.fillStyle='#444480'; ctx.font='9px "Courier New"';
+    ctx.fillText('tap to retry',W/2,H/2+32);
+    ctx.textAlign='left'; ctx.textBaseline='alphabetic';
+  }
+}
+
+function die(){
+  state='dead'; player.dead=true;
+  emitParticles(player.x,player.cy,'#f7931a',18);
+  const t=Math.floor(score);
+  if(t>hiScore){hiScore=t;hiEl.textContent='BEST: '+hiScore;}
+  msgEl.textContent='TAP TO RETRY'; msgEl.classList.add('lit');
+  if(tg)tg.HapticFeedback?.notificationOccurred('error');
+}
+
+function resetGame(){
+  score=0;frame=0;speed=4;bonusTotal=0;
+  obstacles=[];particles=[];floatTexts=[];
+  obstacleTimer=0;nextIn=90;
+  player.cy=GROUND-R;player.vy=0;player.onGround=true;player.dead=false;player.spin=0;
+  spdFill.style.width='0%';
+  scoreEl.textContent='₿ 0';bonusEl.textContent='';
+}
+
+function handleInput(){
+  if(state==='idle'){state='running';msgEl.textContent='';hintEl.style.opacity='0.5';return;}
+  if(state==='running'){jump();return;}
+  if(state==='dead'){resetGame();state='running';msgEl.textContent='';msgEl.classList.remove('lit');}
+}
+
+document.addEventListener('keydown',e=>{
+  if(['Space','ArrowUp'].includes(e.code)){e.preventDefault();handleInput();}
+});
+canvas.addEventListener('touchstart',e=>{e.preventDefault();handleInput();},{passive:false});
+canvas.addEventListener('mousedown',e=>{e.preventDefault();handleInput();});
+document.addEventListener('touchstart',e=>{if(e.target!==canvas)handleInput();},{passive:true});
+
+(function loop(){update();draw();requestAnimationFrame(loop);})();
+</script>
+</body>
+</html>
